@@ -3,17 +3,18 @@ package com.example.bankspringboot;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.annotation.DirtiesContext;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 @Testcontainers(disabledWithoutDocker = true)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-// @DataJpaTest only auto-enables schema generation for embedded databases. Against the
-// MySQL container it defaults to "none", so the schema has to be requested explicitly.
 @TestPropertySource(properties = {
-    "spring.jpa.hibernate.ddl-auto=create-drop",
-    "spring.cache.type=simple"
+    "spring.jpa.hibernate.ddl-auto=validate",
+    "spring.cache.type=simple",
+    "spring.flyway.enabled=true"
 })
 public class BaseIntegrationTest {
 

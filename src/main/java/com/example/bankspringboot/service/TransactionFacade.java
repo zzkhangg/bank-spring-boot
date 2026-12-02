@@ -1,5 +1,9 @@
 package com.example.bankspringboot.service;
 
+import com.example.bankspringboot.security.CurrentUserProvider;
+import com.example.bankspringboot.util.HashUtil;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.example.bankspringboot.domain.transaction.Transaction;
 import com.example.bankspringboot.domain.transaction.TransactionType;
 import com.example.bankspringboot.domain.transaction.Transaction_;
@@ -41,6 +45,9 @@ public class TransactionFacade {
   AccountRepository accountRepository;
   TransactionMapper transactionMapper;
   TransactionExecutor transactionExecutor;
+  IdempotencyService idempotencyService;
+  ObjectMapper objectMapper;
+  CurrentUserProvider currentUserProvider;
 
   @PreAuthorize(
       "hasRole('CUSTOMER') &&" + "@accountSecurity.isOwner(#accountId, authentication.name)")
@@ -54,6 +61,15 @@ public class TransactionFacade {
   @Transactional
   public TransactionResponse withdraw(UUID accountId, WithdrawalRequest request) {
     return transactionExecutor.executeWithdrawal(accountId, request);
+  }
+
+  @PreAuthorize("hasRole('CUSTOMER') && @accountSecurity.isOwner(#fromId, authentication.name)")
+  public TransactionResponse transferWithIdempotency(UUID fromId, String key, TransferRequest request)
+      throws JsonProcessingException {
+    String fingerprint = "transfer|" + currentUserProvider.getUserId() + "|" + fromId + "|"
+        + objectMapper.writeValueAsString(request);
+    return idempotencyService.handleIdempotency(key, HashUtil.sha256(fingerprint),
+        TransactionResponse.class, () -> transactionExecutor.executeTransfer(fromId, request));
   }
 
   @PreAuthorize("hasRole('CUSTOMER') &&" + "@accountSecurity.isOwner(#fromId, authentication.name)")

@@ -1,15 +1,9 @@
 package com.example.bankspringboot.config;
 
-import com.example.bankspringboot.common.PredefinedPermission;
 import com.example.bankspringboot.common.Role;
-import com.example.bankspringboot.domain.Permission;
 import com.example.bankspringboot.domain.admin.Admin;
-import com.example.bankspringboot.domain.customer.CustomerType;
 import com.example.bankspringboot.repository.AdminRespository;
-import com.example.bankspringboot.repository.CustomerTypeRepository;
-import com.example.bankspringboot.repository.PermissionRepository;
 import com.example.bankspringboot.repository.RoleRepository;
-import java.util.HashSet;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,8 +19,6 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 @Slf4j
 public class ApplicationInitConfig {
-  private final CustomerTypeConfig customerTypeConfig;
-
   @Transactional
   @Bean
   @Profile("dev")
@@ -35,46 +27,8 @@ public class ApplicationInitConfig {
       @Value("${app.admin.password}") String password,
       AdminRespository adminRespository,
       PasswordEncoder passwordEncoder,
-      PermissionRepository permissionRepository,
-      RoleRepository roleRepository,
-      CustomerTypeRepository customerTypeRepository) {
+      RoleRepository roleRepository) {
     return args -> {
-      for (PredefinedPermission permission : PredefinedPermission.values()) {
-        if (!permissionRepository.existsById(permission.toString())) {
-          permissionRepository.save(
-              Permission.builder()
-                  .name(permission.toString())
-                  .description(permission.getDescription())
-                  .build());
-        }
-      }
-
-      for (Role role : Role.values()) {
-        if (!roleRepository.existsById(role.toString())) {
-          Set<Permission> permissions = new HashSet<>();
-          for (PredefinedPermission permission : role.getPermissions()) {
-            Permission p =
-                permissionRepository
-                    .findById(permission.toString())
-                    .orElseGet(
-                        () ->
-                            permissionRepository.save(
-                                Permission.builder()
-                                    .name(permission.toString())
-                                    .description(permission.getDescription())
-                                    .build()));
-
-            permissions.add(p);
-          }
-          roleRepository.save(
-              com.example.bankspringboot.domain.Role.builder()
-                  .name(role.toString())
-                  .permissions(permissions)
-                  .description(role.getDescription())
-                  .build());
-        }
-      }
-
       if (adminRespository.findByEmail(username).isEmpty()) {
         com.example.bankspringboot.domain.Role adminRole =
             roleRepository.findById(Role.ADMIN.name()).orElseThrow();
@@ -87,21 +41,6 @@ public class ApplicationInitConfig {
                 .build());
         log.warn("Default admin user has been created for dev environment");
       }
-
-      customerTypeConfig
-          .getCustomerTypes()
-          .forEach(
-              (type, typeConfig) -> {
-                customerTypeRepository
-                    .findByCode(type)
-                    .orElseGet(
-                        () ->
-                            customerTypeRepository.save(
-                                CustomerType.builder()
-                                    .maxTransactionLimit(typeConfig.getMaxTransactionLimit())
-                                    .code(type)
-                                    .build()));
-              });
 
       log.info("Application initialization completed .....");
     };

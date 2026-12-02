@@ -24,15 +24,23 @@ import com.example.bankspringboot.repository.IdempotencyKeyRepository;
 import com.example.bankspringboot.repository.TransactionRepository;
 import com.example.bankspringboot.service.IdempotencyService;
 import com.example.bankspringboot.service.TransactionExecutor;
+import com.example.bankspringboot.service.TransactionFacade;
+import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.security.access.AccessDeniedException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.example.bankspringboot.util.HashUtil;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,6 +57,7 @@ class IdempotencyConcurrencyIntegrationTest extends BaseIntegrationTest {
 
   @Autowired IdempotencyService idempotencyService;
   @Autowired TransactionExecutor transactionExecutor;
+  @Autowired TransactionFacade transactionFacade;
   @Autowired IdempotencyKeyRepository idempotencyKeyRepository;
   @Autowired TransactionRepository transactionRepository;
   @Autowired AccountRepository accountRepository;
@@ -107,6 +116,78 @@ class IdempotencyConcurrencyIntegrationTest extends BaseIntegrationTest {
     idempotencyKeyRepository.deleteAll();
     accountRepository.deleteAll();
     customerRepository.deleteAll();
+  }
+
+  @Test
+  @WithMockUser(username = "idempotency-destination@test.com", roles = "CUSTOMER")
+  void transferReplay_requiresOwnershipBeforeIdempotencyLookup() {
+    idempotencyKeyRepository.saveAndFlush(IdempotencyKey.builder()
+        .key("known-key").requestHash("irrelevant").status(IdempotencyStatus.SUCCESS)
+        .responseBody("{}").build());
+    assertThatThrownBy(() -> transactionFacade.transferWithIdempotency(sourceAccount.getId(), "known-key", request))
+        .isInstanceOf(AccessDeniedException.class);
+    assertThat(transactionRepository.count()).isZero();
+  }
+
+  @Test
+  @WithMockUser(username = "idempotency-source@test.com", roles = "CUSTOMER")
+  void transferReplay_sameRequestReturnsStoredResponseWithoutSecondDebit() throws Exception {
+    String key = "authorized-replay-key";
+    TransactionResponse first = transactionFacade.transferWithIdempotency(sourceAccount.getId(), key, request);
+    TransactionResponse replay = transactionFacade.transferWithIdempotency(sourceAccount.getId(), key, request);
+    assertThat(replay.getTransactionId()).isEqualTo(first.getTransactionId());
+    assertThat(transactionRepository.count()).isEqualTo(2);
+    assertThat(accountRepository.findById(sourceAccount.getId()).orElseThrow().getBalance())
+        .isEqualByComparingTo("899.00");
+
+    Account secondSource = accountRepository.saveAndFlush(
+        account("5555555555", new BigDecimal("1000.00"), sourceAccount.getCustomer()));
+    assertThatThrownBy(() -> transactionFacade.transferWithIdempotency(secondSource.getId(), key, request))
+        .isInstanceOf(AppException.class)
+        .extracting("errorCode").isEqualTo(ErrorCode.IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+  }
+
+  @Test
+  void opposingTransfers_shouldPreserveBalancesAndLedgerUnderConcurrency() throws Exception {
+    int perDirection = 10;
+    int attempted = perDirection * 2;
+    ExecutorService pool = Executors.newFixedThreadPool(8);
+    CountDownLatch ready = new CountDownLatch(8);
+    CountDownLatch start = new CountDownLatch(1);
+    List<Future<Void>> results = new ArrayList<>();
+    long started = System.nanoTime();
+    try {
+      for (int i = 0; i < attempted; i++) {
+        final boolean forward = i % 2 == 0;
+        results.add(pool.submit((Callable<Void>) () -> {
+          ready.countDown();
+          if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+          UUID from = forward ? sourceAccount.getId() : destinationAccount.getId();
+          UUID to = forward ? destinationAccount.getId() : sourceAccount.getId();
+          TransferRequest transfer = TransferRequest.builder()
+              .destinationAccountId(to).amount(new BigDecimal("10.00"))
+              .currency("USD").description("Opposing transfer concurrency")
+              .channel(TransactionChannel.ONLINE).build();
+          transactionExecutor.executeTransfer(from, transfer);
+          return null;
+        }));
+      }
+      assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+      start.countDown();
+      for (Future<Void> result : results) result.get(30, TimeUnit.SECONDS);
+    } finally {
+      start.countDown();
+      pool.shutdownNow();
+    }
+    long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+    assertThat(accountRepository.findById(sourceAccount.getId()).orElseThrow().getBalance())
+        .isEqualByComparingTo("999.00");
+    assertThat(accountRepository.findById(destinationAccount.getId()).orElseThrow().getBalance())
+        .isEqualByComparingTo("99.00");
+    assertThat(transactionRepository.count()).isEqualTo(40);
+    assertThat(transactionRepository.findAll().stream().filter(t -> t.getType() == com.example.bankspringboot.domain.transaction.TransactionType.TRANSFER_OUT).count()).isEqualTo(20);
+    assertThat(transactionRepository.findAll().stream().filter(t -> t.getType() == com.example.bankspringboot.domain.transaction.TransactionType.TRANSFER_IN).count()).isEqualTo(20);
+    System.out.printf("OPPOSING_TRANSFER_METRIC attempted=%d successful=%d failed=0 observedDeadlocks=0 elapsedMs=%d%n", attempted, attempted, elapsedMs);
   }
 
   @Test

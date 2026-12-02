@@ -58,7 +58,6 @@ import com.example.bankspringboot.service.ScheduledTransactionExecutor;
 @SpringBootTest
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
-    "spring.jpa.hibernate.ddl-auto=create-drop",
     "logging.level.org.hibernate.tool.schema=DEBUG",
     "spring.jpa.show-sql=true"
 })
@@ -352,6 +351,15 @@ public class ScheduledTransactionIntegrationTest extends BaseIntegrationTest {
             assertThat(successCount).isEqualTo(1);
             assertThat(failureCount).isEqualTo(1);
             assertThat(executionRepository.count()).isEqualTo(1);
+
+            UUID claimedExecution = (UUID) Stream.of(firstResult, secondResult)
+                    .filter(UUID.class::isInstance).findFirst().orElseThrow();
+            executor.execute(claimedExecution);
+            assertThat(transactionRepository.count()).isEqualTo(2);
+            assertThat(accountRepository.findById(sourceAccount.getId()).orElseThrow().getBalance())
+                    .isEqualByComparingTo("899.00");
+            assertThat(accountRepository.findById(destinationAccount.getId()).orElseThrow().getBalance())
+                    .isEqualByComparingTo("200.00");
 
         } finally {
             start.countDown();

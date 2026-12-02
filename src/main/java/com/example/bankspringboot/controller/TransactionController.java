@@ -6,11 +6,8 @@ import com.example.bankspringboot.dto.transaction.DepositRequest;
 import com.example.bankspringboot.dto.transaction.TransactionResponse;
 import com.example.bankspringboot.dto.transaction.TransferRequest;
 import com.example.bankspringboot.dto.transaction.WithdrawalRequest;
-import com.example.bankspringboot.service.IdempotencyService;
 import com.example.bankspringboot.service.TransactionFacade;
-import com.example.bankspringboot.util.HashUtil;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -31,8 +28,6 @@ import org.springframework.web.bind.annotation.*;
 public class TransactionController {
 
   private final TransactionFacade transactionFacade;
-  private final IdempotencyService idempotencyService;
-  private final ObjectMapper objectMapper;
 
   @PostMapping("/deposit")
   public TransactionResponse deposit(
@@ -52,14 +47,7 @@ public class TransactionController {
       @RequestHeader("Idempotency-Key") String key,
       @Valid @RequestBody TransferRequest req)
       throws JsonProcessingException {
-    String payloadJson = objectMapper.writeValueAsString(req);
-    String requestHash = HashUtil.sha256(payloadJson);
-
-    return idempotencyService.handleIdempotency(
-        key,
-        requestHash,
-        TransactionResponse.class,
-        () -> transactionFacade.transfer(accountId, req));
+    return transactionFacade.transferWithIdempotency(accountId, key, req);
   }
 
   @GetMapping("/transactions")

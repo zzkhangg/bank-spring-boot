@@ -4,13 +4,13 @@
 spring:
   datasource:
     url: ${DB_URL:jdbc:mysql://localhost:3306/bank}
-    username: ${DB_USERNAME:root}
-    password: ${DB_PASSWORD:root}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
 
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     show-sql: true
   data:
     redis:
@@ -24,14 +24,12 @@ spring:
       cache-null-values: false
 
 app:
-  # Dev-only fallbacks so the app starts with no setup. Anything real comes from the
-  # environment. These values must never be reused outside local development.
   jwt:
-    secret: ${JWT_SECRET:G966Ckr+2LIimGPgFFQDljiZ8Y7yKrGafzmNY4d13bYCm3VI7y1skWKhulXXzKvh5bEkLKB3mP4+Z5/a6I8tOw==}
+    secret: ${JWT_SECRET}
 
   admin:
     username: ${APP_ADMIN_USERNAME:admin@example.com}
-    password: ${APP_ADMIN_PASSWORD:admin123@}
+    password: ${APP_ADMIN_PASSWORD}
 
 bank:
   customer-types:

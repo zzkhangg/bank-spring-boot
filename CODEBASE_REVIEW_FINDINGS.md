@@ -1,5 +1,7 @@
 # Codebase Review Findings
 
+> Historical review from 2026-08-31. Findings and readiness estimate below describe that earlier revision. Flyway migrations, MySQL integration tests, and setup changes now exist in the current working tree; use the current README and fresh verification reports for present status.
+
 Date: 2026-08-31
 
 Project: `bank-spring-boot`

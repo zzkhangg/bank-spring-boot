@@ -6,6 +6,7 @@ import com.example.bankspringboot.domain.common.Address;
 import com.example.bankspringboot.domain.customer.Customer;
 import com.example.bankspringboot.domain.customer.CustomerType;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 
@@ -16,6 +17,7 @@ import java.util.List;
 import static org.assertj.core.api.AssertionsForInterfaceTypes.assertThat;
 
 @DataJpaTest
+@ActiveProfiles("test")
 public class AccountRepositoryTest {
 
     @Autowired

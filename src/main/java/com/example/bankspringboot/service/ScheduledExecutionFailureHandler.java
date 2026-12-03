@@ -27,5 +27,8 @@ public class ScheduledExecutionFailureHandler {
             executionRepository.findById(executionId).orElseThrow();
 
         execution.setStatus(IdempotencyStatus.FAILED);
+        // Stop polling this failed occurrence. Retrying requires an explicit recovery policy.
+        execution.getScheduledTransaction().setStatus(
+            com.example.bankspringboot.common.ScheduledStatus.FAILED);
     }
 }

@@ -91,7 +91,7 @@ public class AccountService {
   public void deleteAccount(UUID id) {
     Account account =
         accountRepository
-            .findById(id)
+            .findByIdWithPessimisticLock(id)
             .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND));
 
     UUID customerId = account.getCustomer().getId();
@@ -107,7 +107,7 @@ public class AccountService {
 
     Account account =
         accountRepository
-            .findById(id)
+            .findByIdWithPessimisticLock(id)
             .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND));
 
     if (account.getStatus() == req.getStatus()) {

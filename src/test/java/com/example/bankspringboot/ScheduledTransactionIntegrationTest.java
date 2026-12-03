@@ -300,7 +300,7 @@ public class ScheduledTransactionIntegrationTest extends BaseIntegrationTest {
             .isEqualTo(originalNextRunAt);
 
         assertThat(reloadedSchedule.getStatus())
-            .isEqualTo(ScheduledStatus.ACTIVE);
+            .isEqualTo(ScheduledStatus.FAILED);
 
         assertThat(reloadedExecution.getStatus())
             .isEqualTo(IdempotencyStatus.FAILED);

@@ -22,14 +22,17 @@ public class TransactionCreatedEventListener {
   TransactionRepository transactionRepository;
   FraudDetectionService fraudDetectionService;
   AlertService alertService;
+  org.springframework.cache.CacheManager cacheManager;
 
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   public void onTransactionCreated(TransactionCreatedEvent event) {
     Transaction transaction = transactionRepository.findById(event.transactionId()).orElseThrow();
+    cacheManager.getCache("accountsByUser").evict(transaction.getCustomer().getId());
+    transactionHistoryVersion.bump(transaction.getAccount().getId());
+
     if (fraudDetectionService.isTooFast(transaction)) {
       alertService.createTooFastAlert(transaction);
     }
 
-    transactionHistoryVersion.bump(transaction.getAccount().getId());
   }
 }

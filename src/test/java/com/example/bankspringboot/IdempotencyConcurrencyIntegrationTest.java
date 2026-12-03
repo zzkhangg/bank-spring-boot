@@ -118,6 +118,51 @@ class IdempotencyConcurrencyIntegrationTest extends BaseIntegrationTest {
     customerRepository.deleteAll();
   }
 
+  @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
+  @Autowired com.example.bankspringboot.service.AccountService accountService;
+
+  @Test
+  @WithMockUser(roles = "ADMIN")
+  void statusChangeWaitsForMoneyMutationAndPreservesCommittedBalance() throws Exception {
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    CountDownLatch locked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Future<?> writer = pool.submit(() ->
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+            .executeWithoutResult(status -> {
+              Account account = accountRepository.findByIdWithPessimisticLock(sourceAccount.getId()).orElseThrow();
+              account.setBalance(new BigDecimal("899.00"));
+              locked.countDown();
+              await(release);
+            }));
+    assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+    // Release only after the status operation has had time to contend for the row.
+    Thread releaser = new Thread(() -> {
+      try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+      release.countDown();
+    });
+    try {
+      releaser.start();
+      var update = new com.example.bankspringboot.dto.account.UpdateAccountRequest();
+      update.setStatus(AccountStatus.FROZEN);
+      update.setReason("Concurrency regression");
+      accountService.updateAccountStatus(sourceAccount.getId(), update);
+      writer.get(10, TimeUnit.SECONDS);
+      Account persisted = accountRepository.findById(sourceAccount.getId()).orElseThrow();
+      assertThat(persisted.getBalance()).isEqualByComparingTo("899.00");
+      assertThat(persisted.getStatus()).isEqualTo(AccountStatus.FROZEN);
+    } finally {
+      release.countDown();
+      releaser.join(1000);
+      pool.shutdownNow();
+      // This test creates history, which must be removed before fixture teardown.
+      new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+          .executeWithoutResult(status -> accountStatusHistoryRepository.deleteAll());
+    }
+  }
+
+  @Autowired com.example.bankspringboot.repository.AccountStatusHistoryRepository accountStatusHistoryRepository;
+
   @Test
   @WithMockUser(username = "idempotency-destination@test.com", roles = "CUSTOMER")
   void transferReplay_requiresOwnershipBeforeIdempotencyLookup() {

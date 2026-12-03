@@ -12,7 +12,7 @@ The interesting part of this project is not the CRUD — it is what happens when
 
 ## 1. Project Overview
 
-**What it does.** A REST API for a retail bank. Customers register, open accounts, deposit, withdraw and transfer money, browse their transaction history, and schedule recurring transfers. Administrators manage customers and pull aggregated financial reports as PDF or Excel.
+**What it does.** A REST API for a retail bank. Customers register, deposit, withdraw and transfer money, browse their transaction history, and schedule recurring transfers. Administrators provision accounts, manage customers and pull aggregated financial reports as PDF or Excel.
 
 **Why I built it.** I wanted a project where correctness actually matters. In most CRUD portfolio apps a race condition is invisible; in a banking ledger it is money that disappears. That constraint forced me to learn things I would otherwise have skipped — transaction isolation, pessimistic locking, deadlock ordering, idempotency, and how easily `double` corrupts a balance.
 
@@ -67,7 +67,7 @@ Unit tests with Mockito, JPA slice tests, and a Testcontainers MySQL harness for
 
 ## 3. Architecture
 
-A conventional layered design. The rule I held to is that each layer only speaks to the one below it, and controllers return DTOs rather than JPA entities.
+A conventional layered design with collaborating services and security beans, and controllers return DTOs rather than JPA entities.
 
 ```mermaid
 flowchart TD
@@ -81,7 +81,7 @@ flowchart TD
     subgraph Domain["Service layer"]
         Service["Services<br/>business rules, @Transactional"]
         Security["Security beans<br/>ownership checks"]
-        Events["Domain events<br/>published AFTER_COMMIT"]
+        Events["Domain events<br/>published in transaction"]
     end
 
     subgraph Data["Persistence layer"]
@@ -133,7 +133,7 @@ erDiagram
 
 A transfer writes two transaction rows: `TRANSFER_OUT` for the source and `TRANSFER_IN` for the destination. These support per-account history; this is not a full double-entry accounting ledger.
 
-Shared columns (`createdAt`, `updatedAt`) come from an `Auditable` base class populated by JPA auditing.
+Idempotency and scheduled-transaction entities inherit `createdAt` and `updatedAt` from an `Auditable` base class. Other entities declare their own auditing fields. The diagram is conceptual: alerts store a transaction UUID without a database foreign key.
 
 ### MapStruct
 
@@ -153,20 +153,21 @@ Bean Validation runs at the controller boundary; rules that need database or con
 
 ### Transaction management
 
-Services are `@Transactional`, with `open-in-view` disabled so no lazy loading can leak into view rendering. Money movement uses `PESSIMISTIC_WRITE` row locks. The idempotency claim uses `REQUIRES_NEW`; success state and the transfer commit together, while a failed attempt is marked separately.
+Services are `@Transactional`, with `open-in-view` disabled so no lazy loading can leak into view rendering. Money movement and account closure/status changes use `PESSIMISTIC_WRITE` row locks. The idempotency claim uses `REQUIRES_NEW`; success state and the transfer commit together, while a failed attempt is marked separately.
 
 ### Caching
 
 Redis, via `@Cacheable`. Two decisions worth explaining:
 
-- **Version keys instead of eviction.** Transaction history is cached under a key containing a per-account version counter. Writing a transaction bumps the counter, changing the key used for subsequent reads. The current read-then-write counter update is not atomic across instances.
+- **Version keys instead of eviction.** Transaction history is cached under a key containing a per-account version counter. Writing a transaction bumps the counter, changing the key used for subsequent reads. The current read-then-write counter update is not atomic under concurrent requests, including within one instance.
+- **Account balances and reports.** Committed money movement evicts the affected customer's account-list cache. Report aggregates may remain stale until their ten-minute TTL expires. Redis failures and concurrent cache-fill races are not covered by the current tests.
 - **Typed serializers per cache.** Each cache declares the exact type it stores. A single generic serializer has to embed Java class names in the stored JSON and still cannot round-trip the element type of a `List<T>`. Declaring the type keeps stored values plain, inspectable JSON.
 
 ### Scheduling
 
 A `@Scheduled` job polls every 30 seconds for due scheduled transfers and executes them, recording each run. It is disabled under the `test` profile so it cannot interfere with tests.
 
-> **Limit:** a unique database claim prevents two scheduler workers from claiming the same occurrence. Recovery of a claim left in `PROCESSING` after a crash and direct concurrent execution of one claim have not been verified.
+> **Limit:** a unique database claim prevents two scheduler workers from claiming the same occurrence. A failed execution marks both the occurrence and its schedule `FAILED`, stopping subsequent runs; automatic retry/resume is not implemented. Recovery of a claim left in `PROCESSING` after a crash and direct concurrent execution of one claim have not been verified. Recurring calendar edge cases remain unverified.
 
 ---
 
@@ -174,7 +175,7 @@ A `@Scheduled` job polls every 30 seconds for due scheduled transfers and execut
 
 | Technology | Version | Why it's here |
 |---|---|---|
-| **Java** | 21 | Records for DTOs, sealed/pattern matching, and virtual threads (enabled) to handle blocking JDBC calls without a large thread pool. |
+| **Java** | 21 | Records for selected DTOs and virtual threads (enabled) to handle blocking JDBC calls without a large thread pool. |
 | **Spring Boot** | 3.3.4 | Removes the configuration boilerplate and gives one consistent way to wire, configure and test the app. |
 | **Spring Security** | 6.x | Authentication and authorization. Used as a resource server so token handling is framework code, not mine. |
 | **Spring Data JPA** | 3.x | Derived queries and Specifications remove most DAO boilerplate; I drop to native SQL where aggregation is clearer. |
@@ -190,7 +191,7 @@ A `@Scheduled` job polls every 30 seconds for due scheduled transfers and execut
 | **JUnit 5** | 5.x | Test framework. |
 | **Mockito** | 5.x | Isolating a service from its collaborators in unit tests, with strict stubs to catch dead setup. |
 | **JaCoCo** | 0.8.13 | Coverage measurement, so the gaps are visible rather than assumed. |
-| **springdoc / OpenAPI** | 2.6.0 | Generates the API description and Swagger UI from the actual controllers, so docs cannot drift from code. |
+| **springdoc / OpenAPI** | 2.6.0 | Generates the API description and Swagger UI from the actual controllers, to describe mapped endpoints and schemas; behavior and examples still need review. |
 | **Apache POI / OpenPDF / JFreeChart** | — | Excel, PDF and chart generation for financial reports. |
 | **Lombok** | 1.18.38 | Cuts constructor/accessor boilerplate. |
 | **Spotless** | 2.43 | Formatting plugin available through an explicit Maven goal; it is not bound to `verify`. |
@@ -233,7 +234,7 @@ src/main/java/com/example/bankspringboot/
 
 | | Required for |
 |---|---|
-| **JDK 21+** | Building and running |
+| **JDK 21** | Building and running on the host; Docker builds include their own JDK |
 | **Docker + Docker Compose** | MySQL, Redis, and the integration tests |
 | **Maven** | Not needed — use the bundled `bash mvnw` wrapper |
 
@@ -250,13 +251,15 @@ cd bank-spring-boot
 cp .env.example .env
 ```
 
-Edit `.env`: set distinct local MySQL and admin passwords, and replace `JWT_SECRET` with a generated key. The example uses a dedicated `bank_app` database user.
+Edit `.env`: set distinct local MySQL and admin passwords (the admin login API accepts 8–30 characters), and replace `JWT_SECRET` with a generated key. The example uses a dedicated `bank_app` database user.
 
 ```bash
 # HS512 requires a Base64-encoded key of at least 512 bits.
 # A short passphrase can fail during token signing — generate a proper one:
 openssl rand -base64 64
 ```
+
+If you change `MYSQL_DATABASE`, update the database name in `DB_URL` too.
 
 `.env` is git-ignored. `.env.example` documents every variable the app reads.
 
@@ -266,7 +269,9 @@ openssl rand -base64 64
 docker compose up --build
 ```
 
-This starts MySQL, Redis and the API from an empty database using Flyway. The app waits for both datastores to report healthy before booting. The default `prod` profile does not create a demo administrator. The API is on `http://localhost:8080`.
+This starts MySQL, Redis and the API from an empty database using Flyway. The app waits for both datastores to report healthy before booting. The default `prod` profile does not create a demo administrator. Account creation requires an administrator: for a local end-to-end demo, set `SPRING_PROFILES_ACTIVE=dev` in `.env` before starting Compose, then log in at `/api/auth/admin/login` with the configured admin credentials. The API is on `http://localhost:8080`.
+
+**Docker smoke test (2026-12-02, Asia/Bangkok):** a fresh, isolated `dev` Compose stack built successfully with MySQL 8.4 and Redis 7.4. Both datastores became healthy, Flyway applied V1/V2, Swagger UI and OpenAPI returned 200, valid admin login returned 200 with an access token, and an invalid password returned 401. Verification used temporary credentials, separate volumes/container names and host port 18080. This is a local startup/authentication check, not a production deployment or a full banking workflow test.
 
 ### 4. Or run locally against Dockerised infrastructure
 
@@ -328,7 +333,7 @@ Both are public so the API can be explored without a token; the endpoints they d
 
 **JWT authentication.** Tokens are signed with HS512 and validated by a custom `JwtDecoder` registered with Spring's OAuth2 resource server. Authentication is stateless — there is no session store to replicate. Logout persists the supplied refresh token's ID until expiry, which is the trade-off stateless tokens force: you either accept that a token is valid until it expires, or you keep a small denylist. Refresh rotates and invalidates the previous refresh token. Existing access tokens remain usable until expiry.
 
-**Role-based access control.** Two layers. Roles (`CUSTOMER`, `ADMIN`) answer "what kind of user is this", and permissions attached to roles answer "what may they do". Both are seeded at startup and mapped into the security context from token claims.
+**Role-based access control.** Two layers. Roles (`CUSTOMER`, `ADMIN`) answer "what kind of user is this", and permissions attached to roles answer "what may they do". Both are seeded by Flyway V2 and mapped into the security context from token claims.
 
 **Method security.** `@PreAuthorize` guards service methods rather than URL patterns alone. URL rules are easy to bypass by adding a new controller path; a rule on the method travels with the code that actually does the work. Ownership checks live in dedicated beans (`@accountSecurity.isOwner(...)`) so the expressions stay readable and testable.
 
@@ -359,11 +364,12 @@ Run `bash mvnw verify` with Docker available. Maven Surefire executes the unit, 
 
 The Mockito suite checks fee arithmetic and lock order. H2 covers application startup and a JPA repository slice. MySQL Testcontainers covers Flyway startup, concurrent opposing transfers, overlapping idempotency claims, scheduled execution, and rollback. A MySQL integration test with Spring method security checks that unauthorized transfer replay is denied before idempotency lookup.
 
-**Verified on 2026-12-02 (Asia/Bangkok):** `./mvnw verify -B` on Java 21.0.13.1 with Docker Engine 29.6.2 and Testcontainers MySQL 8.3 completed with 26 tests, 0 failures, 0 errors, and 0 skips. The run included 15 Mockito unit tests, 2 H2 tests, and 9 MySQL tests. JaCoCo reported 30.7% line, 17.5% branch, and 34.3% method coverage. These figures come from the uncommitted working tree and are not a CI or production result.
+**Fresh verification on 2026-12-02 (Asia/Bangkok):** `bash mvnw -B clean verify` on Java 21.0.13.1 with Docker Engine 29.6.2 and Testcontainers MySQL 8.3 completed with `BUILD SUCCESS`: 31 tests, with 0 failures, 0 errors and 0 skips: 19 Mockito/unit tests, 2 H2 tests and 10 MySQL integration tests. JaCoCo from the clean run reported 34.5% line, 19.4% branch and 37.7% method coverage. A preceding focused run of `FlywaySchemaIntegrationTest`, `IdempotencyConcurrencyIntegrationTest` and `ScheduledTransactionIntegrationTest` also passed all 10 tests without skips. These are local working-tree results including the Stage 1/2 fixes, not CI or production results. The earlier 26-test figures in the metrics report are historical and do not describe this run.
 
+Regression coverage includes a MySQL account-status change contending with a balance mutation, locked account closure, authentication exception mapping to 401, owner-specific account-cache eviction and failed schedules becoming `FAILED`. The cache regression uses an in-memory cache manager; Redis cache serialization/invalidation under concurrency is not yet verified. The Docker smoke test above separately exercised actual HTTP login.
 The MySQL test sent 20 opposing transfers and observed 20 successes, 0 failures, and 0 deadlocks with the expected balances and 40 transfer records. This small local run does not prove deadlock freedom or provide a performance benchmark. The MySQL security regression tests verified that unauthorized replay was denied and an authorized retry did not debit twice.
 
-Maven emitted a Surefire fork-shutdown warning after the tests; `verify` still exited successfully.
+Surefire reported that its fork JVM did not exit within 30 seconds after `System.exit(0)` and forcibly terminated it. All test reports passed; this shutdown issue remains unresolved.
 
 Coverage is generated at `target/site/jacoco/index.html`. Controller, reporting, and admin behavior still have limited automated coverage.
 
@@ -376,7 +382,7 @@ Roughly in the order I would tackle them.
 - **Existing database adoption.** Compare and baseline existing Hibernate-managed MySQL schemas before enabling Flyway in those environments.
 - **Raise test coverage**, starting with authorization tests over the controller layer — the place where an ownership-check mistake becomes a data breach.
 - **Rate limiting** on authentication endpoints.
-- **Scheduler recovery** for occurrences left in `PROCESSING` after a crash, and a test for direct concurrent execution.
+- **Scheduler recovery** for occurrences left in `PROCESSING` after a crash, an explicit retry/resume policy for failed schedules, recurring calendar edge-case tests, and a test for direct concurrent execution.
 - **Audit logging** of security-relevant events: logins, permission changes, administrative actions.
 - **Observability** — Micrometer metrics scraped by Prometheus and dashboarded in Grafana, plus structured logs with correlation IDs.
 - **Email verification and password reset.**
